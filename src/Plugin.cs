@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.AddressableAssets.ResourceLocators;
 using UnityEngine.ResourceManagement.ResourceProviders;
@@ -16,22 +17,28 @@ using UnityDebug = UnityEngine.Debug;
 [BepInPlugin(PluginInfo.GUID, PluginInfo.Name, PluginInfo.Version)]
 public class Plugin : BaseUnityPlugin
 {
-    public static IEnumerable<string> SceneInstanceNames;
+    public static IEnumerable<string> SceneInstanceNames 
+    { 
+        get
+        {
+            if (field != default)
+                return field;
+
+            IResourceLocator MainAddressablesLocator = Addressables.ResourceLocators
+                .FirstOrDefault(loc => loc.LocatorId == "AddressablesMainContentCatalog");
+
+            field = from key in MainAddressablesLocator.Keys
+                    where MainAddressablesLocator.Locate(key, typeof(SceneInstance), out _)
+                    select key.ToString();
+
+            return default;
+        }
+    }
 
     public void Awake() =>
         new Harmony(PluginInfo.GUID).PatchAll(typeof(Plugin));
 
-    public void Start()
-    {
-        IResourceLocator MainAddressablesLocator = Addressables.ResourceLocators
-            .FirstOrDefault(loc => loc.LocatorId == "AddressablesMainContentCatalog");
-
-        SceneInstanceNames = from key in MainAddressablesLocator.Keys
-                             where MainAddressablesLocator.Locate(key, typeof(SceneInstance), out _)
-                             select key.ToString();
-    }
-
-    public static bool DoesSceneExist(string sceneName) =>
+    public static bool CanBeLoaded(string sceneName) =>
         SceneInstanceNames.Contains(sceneName);
 
     [HarmonyTranspiler] [HarmonyPatch(typeof(Scene), "Execute")]
@@ -40,7 +47,7 @@ public class Plugin : BaseUnityPlugin
         UnityDebug.Log("Transgender ran");
         MethodInfo con_CheatBlocker = AccessTools.Method(typeof(Console), "CheatBlocker");
         MethodInfo get_isDebugBuild = AccessTools.PropertyGetter(typeof(UnityDebug), "isDebugBuild");
-        MethodInfo DoesSceneExist = AccessTools.Method(typeof(Plugin), "DoesSceneExist");
+        MethodInfo CanBeLoaded = AccessTools.Method(typeof(Plugin), "CanBeLoaded");
         MethodInfo IsSceneSpecial = AccessTools.Method(typeof(SceneHelper), "IsSceneSpecial");
 
         foreach (CodeInstruction instruction in instructions)
@@ -89,11 +96,11 @@ public class Plugin : BaseUnityPlugin
             //  IL_004f: callvirt instance void plog.Logger.Info()
             // )
 
-            // so we're gonna replace `if (!Debug.isDebugBuild... ` with if `(!Plugin.DoesSceneExist(sceneName)... `
+            // so we're gonna replace `if (!Debug.isDebugBuild... ` with if `(!Plugin.CanBeLoaded(sceneName)... `
             if (instruction.Calls(get_isDebugBuild)) // Debug.isDebugBuild is only called once exactly where we wanna replace it
             {
                 yield return new(OpCodes.Ldloc_0); // load `sceneName` onto the evaluation stack
-                yield return new(OpCodes.Call, DoesSceneExist); // call our method
+                yield return new(OpCodes.Call, CanBeLoaded); // call our method
 
                 continue;
             }
@@ -108,9 +115,9 @@ public class Plugin : BaseUnityPlugin
                 continue;
             }
 
-            // change scene is special text to "Couldn't find provided scene."
+            // change scene is special text to "Couldn't find or can't load provided scene."
             if (instruction.opcode == OpCodes.Ldstr && instruction.operand.ToString().StartsWith("Scene is special"))
-                instruction.operand = "Couldn't find provided scene.";
+                instruction.operand = "Couldn't find or can't load provided scene.";
 
             // return the original instruction if we havent needed to edit it
             yield return instruction;
